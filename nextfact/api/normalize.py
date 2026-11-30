@@ -332,3 +332,48 @@ def cancel_fiscal_invoice_ran(fiscal_invoice_name, reason=""):
         frappe.db.commit()
 
     return fa
+
+
+def backfill_fiscal_items():
+    """
+    One-time utility: populate the items child table on existing DRC Fiscal Invoices
+    that were normalized before this fix was deployed (items table is empty).
+    Safe to run multiple times — skips invoices that already have items.
+    """
+    invoices = frappe.get_all(
+        "DRC Fiscal Invoice",
+        filters={"status": ["in", ["Normalized", "Normalized (Test)", "Gateway Draft Created", "Pending Verification"]]},
+        fields=["name", "source_sales_invoice", "pos_mapping"],
+    )
+    settings = frappe.get_single("DRC Fact Settings")
+    fixed = 0
+    skipped = 0
+    errors = 0
+
+    for inv in invoices:
+        try:
+            fiscal = frappe.get_doc("DRC Fiscal Invoice", inv.name)
+            if len(fiscal.get("items") or []) > 0:
+                skipped += 1
+                continue
+            if not fiscal.source_sales_invoice:
+                skipped += 1
+                continue
+            if not frappe.db.exists("Sales Invoice", fiscal.source_sales_invoice):
+                skipped += 1
+                continue
+
+            si = frappe.get_doc("Sales Invoice", fiscal.source_sales_invoice)
+            mapping = frappe.get_doc("DRC POS Mapping", fiscal.pos_mapping) if fiscal.pos_mapping else None
+            _populate_fiscal_items(fiscal, si, settings, mapping)
+            fiscal.save(ignore_permissions=True)
+            frappe.db.commit()
+            fixed += 1
+        except Exception as e:
+            frappe.log_error(f"backfill_fiscal_items failed for {inv.name}: {str(e)}")
+            errors += 1
+
+    msg = f"Backfill complete: {fixed} fixed, {skipped} skipped, {errors} errors."
+    frappe.logger().info(msg)
+    print(msg)
+    return msg
