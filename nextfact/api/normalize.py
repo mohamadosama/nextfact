@@ -73,6 +73,8 @@ def report_sales_invoice(sales_invoice_name, explicit_mapping=None, idempotency_
                 fiscal.retry_count = (fiscal.retry_count or 0) + 1
                 fiscal.drcfact_invoice_id = None
             fiscal.tax_group = settings.default_tax_group or "B"
+            # Populate items child table (clears first on retry to avoid duplicates)
+            _populate_fiscal_items(fiscal, si, settings, mapping)
             payload = build_payload(si.name, fiscal, mapping)
             try:
                 draft_resp = gw.create_draft(payload, drc_fiscal_invoice=fiscal.name)
@@ -100,7 +102,6 @@ def report_sales_invoice(sales_invoice_name, explicit_mapping=None, idempotency_
             fiscal.save(ignore_permissions=True)
             frappe.db.set_value("Sales Invoice", si.name, "custom_drc_fiscal_status", "Gateway Draft Created", update_modified=False)
             frappe.db.commit()  # <<< CHECKPOINT 1 COMMIT
-
         # Step 2: POST /normalize
         try:
             norm_resp = gw.normalize(fiscal.drcfact_invoice_id, drc_fiscal_invoice=fiscal.name)
@@ -153,6 +154,80 @@ def report_sales_invoice(sales_invoice_name, explicit_mapping=None, idempotency_
         frappe.db.commit()  # <<< CHECKPOINT 2 COMMIT
 
         return fiscal
+
+def _populate_fiscal_items(fiscal, si, settings, mapping=None):
+    """
+    Populate fiscal.items child table from the Sales Invoice lines.
+    Safe to call on retry (clears existing rows first to prevent duplicates).
+    Mirrors the resolution logic in invoice_builder.build_payload().
+    """
+    # Clear any stale rows (retry safety)
+    fiscal.set("items", [])
+
+    is_foreign = (si.currency != "CDF")
+    fx_rate = flt(fiscal.fx_rate, 6) if is_foreign and fiscal.fx_rate else 1.0
+
+    invoice_discount_pct = flt(si.additional_discount_percentage)
+    invoice_discount_amt = flt(si.discount_amount)
+    subtotal_before_discount = sum(flt(item.amount) for item in si.items)
+
+    for item in si.items:
+        # --- discount resolution (same as build_payload) ---
+        discount_type = "percent"
+        discount_value = 0.0
+
+        if flt(item.discount_percentage):
+            discount_value = flt(item.discount_percentage, 2)
+        elif flt(item.discount_amount) and flt(item.rate):
+            discount_value = flt(
+                (flt(item.discount_amount) / (flt(item.rate) + flt(item.discount_amount))) * 100, 2
+            )
+
+        if invoice_discount_pct and not discount_value:
+            discount_value = flt(invoice_discount_pct, 2)
+        elif invoice_discount_amt and subtotal_before_discount and not discount_value:
+            proportion = flt(item.amount) / subtotal_before_discount
+            line_discount = flt(invoice_discount_amt * proportion, 2)
+            if flt(item.rate):
+                discount_value = flt((line_discount / flt(item.amount)) * 100, 2)
+
+        discount_value = max(0.0, min(100.0, discount_value))
+
+        # --- tax group resolution chain ---
+        row_tax_group = item.get("custom_drc_tax_group")
+        item_tax_group = frappe.db.get_value("Item", item.item_code, "custom_drc_tax_group")
+        group_tax_group = None
+        if not item_tax_group and item.item_group:
+            group_tax_group = frappe.db.get_value("Item Group", item.item_group, "custom_drc_tax_group")
+        line_tax_group = (
+            row_tax_group or item_tax_group or group_tax_group
+            or fiscal.tax_group or settings.default_tax_group or "K"
+        )
+
+        # --- item type ---
+        item_type = frappe.db.get_value("Item", item.item_code, "custom_drc_item_type") or "BIE"
+
+        # --- prices ---
+        price_display = flt(item.rate, 2)
+        price_cdf = flt(price_display * fx_rate, 2) if is_foreign else price_display
+        line_total_display = flt(item.amount, 2)
+        line_total_cdf = flt(line_total_display * fx_rate, 2) if is_foreign else line_total_display
+
+        fiscal.append("items", {
+            "item_code": (item.item_code or "")[:140],
+            "item_name": (item.item_name or item.item_code or "Item")[:140],
+            "sku": (item.item_code or item.item_name or "ITEM")[:50],
+            "item_type": item_type,
+            "quantity": flt(item.qty, 3),
+            "price_display": price_display,
+            "price_cdf": price_cdf,
+            "tax_group": line_tax_group,
+            "discount_type": discount_type,
+            "discount_value": discount_value,
+            "line_total_display": line_total_display,
+            "line_total_cdf": line_total_cdf,
+        })
+
 
 def _resolve_payment_code(si, settings):
     if getattr(si, "payments", None):
@@ -227,6 +302,10 @@ def cancel_fiscal_invoice_ran(fiscal_invoice_name, reason=""):
 
     mapping = frappe.get_doc("DRC POS Mapping", orig.pos_mapping)
     with emcf_lock(mapping.name, timeout=25):
+        # Populate items on credit note from the original SI
+        si_for_fa = frappe.get_doc("Sales Invoice", orig.source_sales_invoice)
+        settings_for_fa = frappe.get_single("DRC Fact Settings")
+        _populate_fiscal_items(fa, si_for_fa, settings_for_fa, mapping)
         payload = build_payload(orig.source_sales_invoice, fa, mapping)
         gw = DRCFactGateway(mapping)
         draft = gw.create_draft(payload, drc_fiscal_invoice=fa.name)
