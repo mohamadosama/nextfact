@@ -119,7 +119,9 @@ def build_payload(sales_invoice_name, drc_fiscal_invoice, mapping=None):
     if not lines:
         raise ProblemError("gateway-validation", 422, _("Sales Invoice contains no line items."))
 
-    ext_ref = str(drc_fiscal_invoice.name or si.name)
+    site_tag = getattr(getattr(frappe, "local", None), "site", None) or ""
+    base_ref = str(drc_fiscal_invoice.name or si.name)
+    ext_ref = f"{site_tag}:{base_ref}" if site_tag else base_ref
     if drc_fiscal_invoice.get("retry_count"):
         ext_ref = f"{ext_ref}-R{drc_fiscal_invoice.retry_count}"
 

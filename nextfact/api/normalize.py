@@ -90,7 +90,7 @@ def report_sales_invoice(sales_invoice_name, explicit_mapping=None, idempotency_
 
             fiscal.drcfact_invoice_id = draft_resp.get("invoice_id")
             fiscal.drcfact_number = draft_resp.get("number")
-            fiscal.external_ref = fiscal.name
+            fiscal.external_ref = payload.get("external_ref") or fiscal.name
             fiscal.idempotent_replay = draft_resp.get("idempotent_replay", False)
             fiscal.status = "Gateway Draft Created"
 
@@ -133,27 +133,32 @@ def report_sales_invoice(sales_invoice_name, explicit_mapping=None, idempotency_
                 raise ProblemError("gateway-validation", 422, f"Normalization rejected: {err_text[:300]}")
 
         # Parse normalize response (handles empirical TRAP 4 variations)
-        sec = norm_resp.get("dgi") or norm_resp.get("securityElements") or norm_resp.get("security_elements") or {}
-        fiscal.dgi_code_def = sec.get("codeDEFDGI") or sec.get("code_def_dgi") or sec.get("codeDef") or norm_resp.get("code_def_dgi")
-        fiscal.dgi_nim = sec.get("nim") or norm_resp.get("nim") or mapping.emcf_nid
-        fiscal.dgi_counters = sec.get("counters") or norm_resp.get("counters")
-        fiscal.dgi_datetime = sec.get("dateTime") or sec.get("date_time") or norm_resp.get("date_time")
-        fiscal.dgi_qr_code = sec.get("qrCode") or sec.get("qr_code") or norm_resp.get("qr_code")
-        fiscal.dgi_qr_image = get_qr_base64(fiscal.dgi_qr_code)
-        fiscal.dgi_uid = sec.get("uid") or norm_resp.get("dgi_uid")
-        fiscal.dgi_environment = norm_resp.get("environment", mapping.environment)
-        fiscal.emcf_nid = fiscal.dgi_nim
-
-        if fiscal.dgi_environment == "production":
-            fiscal.status = "Normalized"
-        else:
-            fiscal.status = "Normalized (Test)"
+        _apply_normalize_response(fiscal, norm_resp, mapping)
 
         fiscal.save(ignore_permissions=True)
         frappe.db.set_value("Sales Invoice", si.name, "custom_drc_fiscal_status", fiscal.status, update_modified=False)
         frappe.db.commit()  # <<< CHECKPOINT 2 COMMIT
 
         return fiscal
+
+
+def _apply_normalize_response(fiscal, norm_resp, mapping):
+    """Apply DGI security elements and status from a normalize response."""
+    sec = norm_resp.get("dgi") or norm_resp.get("securityElements") or norm_resp.get("security_elements") or {}
+    fiscal.dgi_code_def = (
+        sec.get("codeDEFDGI") or sec.get("code_def_dgi") or sec.get("codeDef")
+        or sec.get("code_def") or norm_resp.get("code_def_dgi")
+    )
+    fiscal.dgi_nim = sec.get("nim") or norm_resp.get("nim") or mapping.emcf_nid
+    fiscal.dgi_counters = sec.get("counters") or norm_resp.get("counters")
+    fiscal.dgi_datetime = sec.get("dateTime") or sec.get("date_time") or norm_resp.get("date_time")
+    fiscal.dgi_qr_code = sec.get("qrCode") or sec.get("qr_code") or norm_resp.get("qr_code")
+    fiscal.dgi_qr_image = get_qr_base64(fiscal.dgi_qr_code)
+    fiscal.dgi_uid = sec.get("uid") or norm_resp.get("dgi_uid")
+    fiscal.dgi_environment = norm_resp.get("environment", mapping.environment)
+    fiscal.emcf_nid = fiscal.dgi_nim
+    fiscal.status = "Normalized" if fiscal.dgi_environment == "production" else "Normalized (Test)"
+
 
 def _populate_fiscal_items(fiscal, si, settings, mapping=None):
     """
@@ -311,19 +316,13 @@ def cancel_fiscal_invoice_ran(fiscal_invoice_name, reason=""):
         draft = gw.create_draft(payload, drc_fiscal_invoice=fa.name)
         fa.drcfact_invoice_id = draft.get("invoice_id")
         fa.drcfact_number = draft.get("number")
+        fa.external_ref = payload.get("external_ref") or fa.name
         fa.status = "Gateway Draft Created"
         fa.save(ignore_permissions=True)
         frappe.db.commit()
 
         norm = gw.normalize(fa.drcfact_invoice_id, drc_fiscal_invoice=fa.name)
-        sec = norm.get("securityElements", {})
-        fa.dgi_code_def = sec.get("codeDef")
-        fa.dgi_nim = sec.get("nim")
-        fa.dgi_counters = sec.get("counters")
-        fa.dgi_datetime = sec.get("dateTime")
-        fa.dgi_qr_code = sec.get("qrCode")
-        fa.dgi_qr_image = get_qr_base64(sec.get("qrCode"))
-        fa.status = "Normalized" if norm.get("environment") == "production" else "Normalized (Test)"
+        _apply_normalize_response(fa, norm, mapping)
         fa.save(ignore_permissions=True)
 
         orig.status = "Cancelled by RAN"
