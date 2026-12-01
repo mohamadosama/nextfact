@@ -102,7 +102,7 @@
    "fieldtype": "Link",
    "label": "Sales Invoice",
    "options": "Sales Invoice",
-   "unique": 1,
+   "search_index": 1,
    "in_list_view": 1
   },
   {
