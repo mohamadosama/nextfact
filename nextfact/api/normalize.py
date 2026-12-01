@@ -321,7 +321,30 @@ def cancel_fiscal_invoice_ran(fiscal_invoice_name, reason=""):
         fa.save(ignore_permissions=True)
         frappe.db.commit()
 
-        norm = gw.normalize(fa.drcfact_invoice_id, drc_fiscal_invoice=fa.name)
+        try:
+            norm = gw.normalize(fa.drcfact_invoice_id, drc_fiscal_invoice=fa.name)
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
+            fa.status = "Pending Verification"
+            fa.error_message = "Gateway timeout during FA normalization. Verification pending."
+            fa.save(ignore_permissions=True)
+            frappe.db.commit()
+            return fa
+        except requests.exceptions.HTTPError as e:
+            status_c = e.response.status_code if hasattr(e, "response") and e.response else 500
+            if status_c in (409, 502):
+                fa.status = "Pending Verification"
+                fa.error_message = f"HTTP {status_c} during FA normalization — queued for verification."
+                fa.save(ignore_permissions=True)
+                frappe.db.commit()
+                return fa
+            err_text = e.response.text if hasattr(e, "response") and e.response else str(e)
+            fa.status = "Failed"
+            fa.error_message = f"FA normalization failed ({status_c})"
+            fa.error_detail = err_text
+            fa.save(ignore_permissions=True)
+            frappe.db.commit()
+            raise ProblemError("gateway-validation", 422, f"FA normalization rejected: {err_text[:300]}")
+
         _apply_normalize_response(fa, norm, mapping)
         fa.save(ignore_permissions=True)
 
