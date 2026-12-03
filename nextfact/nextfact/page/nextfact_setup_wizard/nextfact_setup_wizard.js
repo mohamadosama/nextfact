@@ -21,6 +21,7 @@ class NextFactSetupWizard {
 		this.step = 1;
 		this.editingMapping = null;
 		this.tokenVerifiedInfo = null;
+		this.selectedReceiptPosProfile = undefined;
 		this.$root = $('<div class="nf-wiz-wrap"></div>').appendTo(this.page.body);
 		this.setupPageActions();
 		this.refresh();
@@ -699,94 +700,280 @@ class NextFactSetupWizard {
 		`;
 	}
 
+	getSelectedReceiptContext() {
+		const st = this.state.settings || {};
+		const profiles = this.state.preflight.pos_profiles || [];
+		if (this.selectedReceiptPosProfile === undefined) {
+			this.selectedReceiptPosProfile = profiles.length ? profiles[0].name : "";
+		}
+		const posName = this.selectedReceiptPosProfile || "";
+		const profObj = profiles.find((p) => p.name === posName) || null;
+		const profMap = this.state.pos_receipt_profiles || {};
+		const profData = posName && profMap[posName] ? profMap[posName] : null;
+		return { st, profiles, posName, profObj, profData };
+	}
+
+	srcBadge(source) {
+		const map = {
+			pos_profile: ["nf-src-pos", this.t("POS Profile", "Profil PDV")],
+			company: ["nf-src-company", this.t("Company", "Société")],
+			mapping: ["nf-src-mapping", this.t("Mapping", "Mapping")],
+			global: ["nf-src-global", this.t("Global", "Global")],
+		};
+		const [cls, label] = map[source] || map.global;
+		return `<span class="nf-src-tag ${cls}">${label}</span>`;
+	}
+
 	renderStep5(session) {
-		const st = this.state.settings;
-		const compName = st.receipt_company_name || ((this.state.preflight.companies[0] || {}).name || "FoodTown");
+		const { st, profiles, posName, profObj, profData } = this.getSelectedReceiptContext();
+		const isPos = Boolean(posName && profData);
+		const eff = isPos ? profData.effective : st;
+		const ovr = isPos ? profData.pos_overrides : {};
+		const srcs = isPos ? profData.sources : {};
+		const compDef = isPos ? profData.company_defaults : {};
+
+		const compVal = isPos ? (ovr.receipt_company_name || eff.receipt_company_name || "") : (st.receipt_company_name || ((this.state.preflight.companies[0] || {}).name || ""));
+		const extraVal = isPos ? (ovr.receipt_header_extra || eff.receipt_header_extra || "") : "";
+		const addrVal = isPos ? (ovr.receipt_address || eff.receipt_address || "") : "";
+		const phoneVal = isPos ? (ovr.receipt_phone || eff.receipt_phone || "") : "";
+		const emailVal = isPos ? (ovr.receipt_email || eff.receipt_email || "") : "";
+		const regimeVal = isPos ? (ovr.tax_regime_label || eff.tax_regime_label || "") : (st.tax_regime_label || "Régime Normal");
+		const isfVal = isPos ? (ovr.sfe_isf || eff.sfe_isf || "") : (st.sfe_isf || "MIN-LOG-01");
+		const footerVal = isPos ? (ovr.receipt_footer || eff.receipt_footer || "") : (st.receipt_footer || "");
+		const langVal = isPos ? (ovr.receipt_language || "") : (st.receipt_language || "fr");
+		const paperVal = isPos ? (ovr.receipt_paper || "") : "80mm";
+		const fxOvr = isPos ? (ovr.show_fx_on_receipt || "") : "";
+		const dnOvr = isPos ? (ovr.delivery_note_show_prices || "") : "";
+
+		const sameCompanySiblings = isPos && profObj
+			? profiles.filter((p) => p.company === profObj.company && p.name !== posName).length
+			: 0;
+
+		const profileOptions = [
+			`<option value="" ${!posName ? "selected" : ""}>🌐 ${this.t("Global Defaults (Fallback / Desk)", "Paramètres globaux (Défaut / Bureau)")}</option>`,
+			...profiles.map((p) => {
+				const pd = (this.state.pos_receipt_profiles || {})[p.name];
+				const tag = pd && pd.has_override ? `✓ ${this.t("Custom", "Personnalisé")}` : this.t("Auto", "Auto");
+				return `<option value="${this.esc(p.name)}" ${p.name === posName ? "selected" : ""}>🏪 ${this.esc(p.name)} (${this.esc(p.company)}) — ${tag}</option>`;
+			}),
+		].join("");
+
+		const statusPill = isPos
+			? (profData.has_override
+				? `<span class="nf-badge nf-badge-green">${this.t("POS Profile Customized", "Personnalisé pour ce PDV")}</span>`
+				: `<span class="nf-badge nf-badge-blue">${this.t("Auto-filled from Company / Global", "Pré-rempli depuis Société / Global")}</span>`)
+			: `<span class="nf-badge nf-badge-amber">${this.t("Editing Global Fallback", "Édition défaut global")}</span>`;
+
+		const quickLinks = isPos && profObj ? `
+			<div class="flex flex-wrap gap-2 mt-2 items-center" style="font-size:12px;">
+				<span class="text-muted">${this.t("Edit source records:", "Modifier les fiches sources :")}</span>
+				<a class="btn btn-xs btn-default" href="/desk/pos-profile/${encodeURIComponent(posName)}" target="_blank">POS Profile: ${this.esc(posName)} ↗</a>
+				<a class="btn btn-xs btn-default" href="/desk/company/${encodeURIComponent(profObj.company)}" target="_blank">Company: ${this.esc(profObj.company)} ↗</a>
+				${compDef.address_name ? `<a class="btn btn-xs btn-default" href="/desk/address/${encodeURIComponent(compDef.address_name)}" target="_blank">Address: ${this.esc(compDef.address_name)} ↗</a>` : ""}
+			</div>
+		` : "";
+
 		return `
 			<div class="nf-wiz-grid">
 				<div class="nf-card">
-					<div class="nf-card-title">5. ${this.t("Thermal Receipt Branding (80mm)", "Personnalisation du Ticket (80mm)")}</div>
-					<div class="nf-card-sub">${this.t("Customize the legal header & footer printed on your DGI thermal receipts. Watch the live preview update.", "Personnalisez l'en-tête et le pied de ticket thermique DGI avec aperçu en direct.")}</div>
+					<div class="nf-card-title">5. ${this.t("Thermal Receipt Branding (Per POS Profile)", "Personnalisation du Ticket (Par Point de Vente)")}</div>
+					<div class="nf-card-sub">${this.t("Configure distinct legal headers, addresses, languages, and footers per POS Profile (auto-fetched from Company/Address), with global fallbacks.", "Configurez l'en-tête légal, l'adresse, la langue et le pied de ticket par Profil PDV (pré-remplis depuis la Société/Adresse), avec repli global.")}</div>
+
+					<div class="nf-pos-receipt-bar">
+						<div class="flex flex-wrap justify-between items-center gap-2 mb-2">
+							<label class="m-0" style="font-weight:700;">${this.t("Target POS Profile / Scope", "Profil PDV cible")}</label>
+							${statusPill}
+						</div>
+						<div class="flex flex-wrap gap-2 items-center">
+							<select class="form-control" id="nf-s5-pos-select" style="flex:1; min-width:240px;">
+								${profileOptions}
+							</select>
+							<button type="button" class="btn btn-default btn-sm" id="nf-s5-reload-btn" title="${this.t("Re-fetch latest POS Profile, Company & Address fields", "Recharger les dernières valeurs du Profil PDV, Société & Adresse")}">
+								↻ ${this.t("Reload from POS Profile", "Recharger depuis PDV")}
+							</button>
+						</div>
+						${quickLinks}
+					</div>
 
 					<div class="row">
 						<div class="col-sm-6 form-group">
-							<label>${this.t("Receipt Company Legal Name", "Nom légal sur le ticket")}</label>
-							<input type="text" class="form-control nf-brand-live" id="nf-s5-comp" value="${this.esc(compName)}" />
+							<label>${this.t("Receipt Company Legal Name", "Nom légal sur le ticket")} ${isPos ? this.srcBadge(srcs.receipt_company_name) : ""}</label>
+							<input type="text" class="form-control nf-brand-live" id="nf-s5-comp" value="${this.esc(compVal)}" placeholder="${this.esc(eff.receipt_company_name || '')}" />
 						</div>
-						<div class="col-sm-3 form-group">
-							<label>${this.t("Receipt Language", "Langue du ticket")}</label>
+						<div class="col-sm-6 form-group" ${isPos ? "" : 'style="display:none;"'}>
+							<label>${this.t("Branch / Extra Header Line", "Sous-titre / Enseigne")} ${isPos ? this.srcBadge(srcs.receipt_header_extra) : ""}</label>
+							<input type="text" class="form-control nf-brand-live" id="nf-s5-extra" value="${this.esc(extraVal)}" placeholder="${this.t("e.g. Gombe Branch / Ets. Mark Trading", "ex: Succursale Gombe")}" />
+						</div>
+					</div>
+
+					${isPos ? `
+					<div class="row">
+						<div class="col-sm-12 form-group">
+							<label>${this.t("Shop / Legal Address", "Adresse magasin / siège")} ${this.srcBadge(srcs.receipt_address)}</label>
+							<textarea class="form-control nf-brand-live" id="nf-s5-addr" rows="2" placeholder="${this.t("Auto-fetched from Company/POS Address if linked...", "Récupéré depuis l'adresse de la Société/PDV...")}">${this.esc(addrVal)}</textarea>
+						</div>
+					</div>
+					<div class="row">
+						<div class="col-sm-6 form-group">
+							<label>${this.t("Phone", "Téléphone")} ${this.srcBadge(srcs.receipt_phone)}</label>
+							<input type="text" class="form-control nf-brand-live" id="nf-s5-phone" value="${this.esc(phoneVal)}" />
+						</div>
+						<div class="col-sm-6 form-group">
+							<label>${this.t("Email / Website", "Email / Site web")} ${this.srcBadge(srcs.receipt_email)}</label>
+							<input type="text" class="form-control nf-brand-live" id="nf-s5-email" value="${this.esc(emailVal)}" />
+						</div>
+					</div>` : ""}
+
+					<div class="row">
+						<div class="col-sm-4 form-group">
+							<label>${this.t("Receipt Language", "Langue du ticket")} ${isPos ? this.srcBadge(srcs.receipt_language) : ""}</label>
 							<select class="form-control nf-brand-live" id="nf-s5-lang">
-								<option value="fr" ${st.receipt_language === "fr" ? "selected" : ""}>Français (fr)</option>
-								<option value="en" ${st.receipt_language === "en" ? "selected" : ""}>English (en)</option>
+								${isPos ? `<option value="" ${!langVal ? "selected" : ""}>${this.t("Inherit", "Hériter")} (${this.esc(eff.receipt_language)})</option>` : ""}
+								<option value="fr" ${langVal === "fr" ? "selected" : ""}>Français (fr)</option>
+								<option value="en" ${langVal === "en" ? "selected" : ""}>English (en)</option>
 							</select>
 						</div>
-						<div class="col-sm-3 form-group">
-							<label>${this.t("ISF Identifier", "Identifiant ISF")}</label>
-							<input type="text" class="form-control nf-brand-live" id="nf-s5-isf" value="${this.esc(st.sfe_isf)}" />
+						<div class="col-sm-4 form-group" ${isPos ? "" : 'style="display:none;"'}>
+							<label>${this.t("Printer Paper", "Format papier")} ${isPos ? this.srcBadge(srcs.receipt_paper) : ""}</label>
+							<select class="form-control nf-brand-live" id="nf-s5-paper">
+								<option value="" ${!paperVal ? "selected" : ""}>${this.t("Inherit", "Hériter")} (${this.esc(eff.receipt_paper || "80mm")})</option>
+								<option value="80mm" ${paperVal === "80mm" ? "selected" : ""}>80mm</option>
+								<option value="58mm" ${paperVal === "58mm" ? "selected" : ""}>58mm</option>
+								<option value="A4" ${paperVal === "A4" ? "selected" : ""}>A4</option>
+							</select>
+						</div>
+						<div class="col-sm-4 form-group">
+							<label>${this.t("ISF Identifier", "Identifiant ISF")} ${isPos ? this.srcBadge(srcs.sfe_isf) : ""}</label>
+							<input type="text" class="form-control nf-brand-live" id="nf-s5-isf" value="${this.esc(isfVal)}" />
 						</div>
 					</div>
 
 					<div class="row">
 						<div class="col-sm-6 form-group">
-							<label>${this.t("Tax Regime Label", "Régime fiscal")}</label>
-							<input type="text" class="form-control nf-brand-live" id="nf-s5-regime" value="${this.esc(st.tax_regime_label)}" />
+							<label>${this.t("Tax Regime Label", "Régime fiscal")} ${isPos ? this.srcBadge(srcs.tax_regime_label) : ""}</label>
+							<input type="text" class="form-control nf-brand-live" id="nf-s5-regime" value="${this.esc(regimeVal)}" />
 						</div>
 						<div class="col-sm-6 form-group">
-							<label>${this.t("Generated By Text", "Mention 'Généré par'")}</label>
-							<input type="text" class="form-control nf-brand-live" id="nf-s5-genby" value="${this.esc(st.generated_by_text)}" />
+							<label>${this.t("Receipt Footer", "Pied de page du ticket")} ${isPos ? this.srcBadge(srcs.receipt_footer) : ""}</label>
+							<input type="text" class="form-control nf-brand-live" id="nf-s5-footer" value="${this.esc(footerVal)}" />
 						</div>
 					</div>
 
-					<div class="form-group">
-						<label>${this.t("DGI Certification Text", "Texte de certification DGI")}</label>
-						<input type="text" class="form-control nf-brand-live" id="nf-s5-cert" value="${this.esc(st.certification_text)}" />
-					</div>
-					<div class="form-group">
-						<label>${this.t("Certified Software Text (Optional)", "Mention logiciel certifié (Optionnel)")}</label>
-						<input type="text" class="form-control nf-brand-live" id="nf-s5-soft" value="${this.esc(st.certified_software_text)}" />
-					</div>
-					<div class="form-group">
-						<label>${this.t("Receipt Footer", "Pied de page du ticket")}</label>
-						<input type="text" class="form-control nf-brand-live" id="nf-s5-footer" value="${this.esc(st.receipt_footer)}" />
-					</div>
-
-					<div class="flex gap-4">
+					${isPos ? `
+					<div class="row">
+						<div class="col-sm-6 form-group">
+							<label>${this.t("Show USD/CDF FX Rate", "Afficher taux USD/CDF")} ${this.srcBadge(srcs.show_fx_on_receipt)}</label>
+							<select class="form-control nf-brand-live" id="nf-s5-fx">
+								<option value="" ${!fxOvr ? "selected" : ""}>${this.t("Inherit Global", "Hériter global")} (${st.show_fx_on_receipt ? "Yes" : "No"})</option>
+								<option value="Yes" ${fxOvr === "Yes" ? "selected" : ""}>${this.t("Yes", "Oui")}</option>
+								<option value="No" ${fxOvr === "No" ? "selected" : ""}>${this.t("No", "Non")}</option>
+							</select>
+						</div>
+						<div class="col-sm-6 form-group">
+							<label>${this.t("Show Prices on Delivery Note", "Prix sur Bon de Livraison")} ${this.srcBadge(srcs.delivery_note_show_prices)}</label>
+							<select class="form-control nf-brand-live" id="nf-s5-dnprice">
+								<option value="" ${!dnOvr ? "selected" : ""}>${this.t("Inherit Global", "Hériter global")} (${st.delivery_note_show_prices ? "Yes" : "No"})</option>
+								<option value="Yes" ${dnOvr === "Yes" ? "selected" : ""}>${this.t("Yes", "Oui")}</option>
+								<option value="No" ${dnOvr === "No" ? "selected" : ""}>${this.t("No", "Non")}</option>
+							</select>
+						</div>
+					</div>` : `
+					<div class="flex gap-4 mb-3">
 						<label><input type="checkbox" id="nf-s5-fx" ${st.show_fx_on_receipt ? "checked" : ""} /> ${this.t("Show USD/CDF FX Rate", "Afficher taux USD/CDF")}</label>
 						<label><input type="checkbox" id="nf-s5-dnprice" ${st.delivery_note_show_prices ? "checked" : ""} /> ${this.t("Show Prices on Delivery Note", "Prix sur Bon de Livraison")}</label>
-					</div>
+					</div>`}
+
+					<details style="margin:8px 0 14px; padding:10px; border:1px solid var(--border-color,#e2e8f0); border-radius:8px;">
+						<summary style="cursor:pointer; font-weight:600; font-size:12px;">${this.t("Shared DGI Certification Text (Global)", "Mentions légales DGI partagées (Global)")}</summary>
+						<div class="mt-3">
+							<div class="form-group">
+								<label>${this.t("Generated By Text", "Mention 'Généré par'")}</label>
+								<input type="text" class="form-control nf-brand-live" id="nf-s5-genby" value="${this.esc(st.generated_by_text)}" />
+							</div>
+							<div class="form-group">
+								<label>${this.t("DGI Certification Text", "Texte de certification DGI")}</label>
+								<input type="text" class="form-control nf-brand-live" id="nf-s5-cert" value="${this.esc(st.certification_text)}" />
+							</div>
+							<div class="form-group mb-0">
+								<label>${this.t("Certified Software Text (Optional)", "Mention logiciel certifié (Optionnel)")}</label>
+								<input type="text" class="form-control nf-brand-live" id="nf-s5-soft" value="${this.esc(st.certified_software_text)}" />
+							</div>
+						</div>
+					</details>
+
+					${isPos ? `
+					<div class="flex flex-wrap gap-2 mb-3">
+						<button type="button" class="btn btn-success btn-sm" id="nf-s5-save-pos-btn">
+							💾 ${this.t("Save for", "Enregistrer pour")} ${this.esc(posName)}
+						</button>
+						${sameCompanySiblings > 0 ? `
+						<button type="button" class="btn btn-default btn-sm" id="nf-s5-copy-comp-btn">
+							📋 ${this.t(`Apply to All ${profObj.company} POS (${sameCompanySiblings + 1})`, `Appliquer à tous les PDV ${profObj.company} (${sameCompanySiblings + 1})`)}
+						</button>` : ""}
+						${profData.has_override ? `
+						<button type="button" class="btn btn-default btn-sm text-danger" id="nf-s5-reset-pos-btn">
+							↺ ${this.t("Reset Overrides to Company Defaults", "Réinitialiser aux valeurs Société")}
+						</button>` : ""}
+					</div>` : ""}
 
 					<div class="nf-wiz-footer">
 						<button class="btn btn-default" data-goto-step="4">← ${this.t("Back", "Retour")}</button>
-						<button class="btn btn-primary" id="nf-step5-next">${this.t("Save Branding & Next →", "Enregistrer & Suivant →")}</button>
+						<button class="btn btn-primary" id="nf-step5-next">${this.t("Save & Next →", "Enregistrer & Suivant →")}</button>
 					</div>
 				</div>
 
 				<div class="nf-card">
-					<div class="nf-card-title text-center">🧾 ${this.t("Live 80mm Receipt Preview", "Aperçu Ticket 80mm")}</div>
-					<div id="nf-live-receipt-box">${this.buildReceiptPreviewHtml(session)}</div>
+					<div class="nf-card-title text-center">🧾 ${this.t("Live Thermal Receipt Preview", "Aperçu Ticket Thermique")}</div>
+					<div class="text-center text-muted mb-2" style="font-size:11px;">
+						${isPos ? `${this.esc(posName)} · ${this.esc(eff.mapping_title || this.t("No mapping linked yet", "Aucun mapping lié"))}` : this.t("Global Fallback Preview", "Aperçu défaut global")}
+					</div>
+					<div id="nf-live-receipt-box">${this.buildReceiptPreviewHtml(session, false)}</div>
 				</div>
 			</div>
 		`;
 	}
 
-	buildReceiptPreviewHtml(session) {
-		const st = this.state.settings;
-		const m = (this.state.mappings || [])[0] || { company_nif: "A2220182M", emcf_nid: "CD01003343-1", receipt_point_name: "LA VISION GOMBE" };
-		const comp = ($("#nf-s5-comp").val() !== undefined ? $("#nf-s5-comp").val() : st.receipt_company_name) || "FoodTown";
-		const lang = ($("#nf-s5-lang").val() !== undefined ? $("#nf-s5-lang").val() : st.receipt_language) || "fr";
-		const regime = ($("#nf-s5-regime").val() !== undefined ? $("#nf-s5-regime").val() : st.tax_regime_label) || "Régime Normal";
-		const isf = ($("#nf-s5-isf").val() !== undefined ? $("#nf-s5-isf").val() : st.sfe_isf) || "MIN-LOG-01";
-		const genby = ($("#nf-s5-genby").val() !== undefined ? $("#nf-s5-genby").val() : st.generated_by_text) || "Generated by DRCFACT";
-		const cert = ($("#nf-s5-cert").val() !== undefined ? $("#nf-s5-cert").val() : st.certification_text) || "";
-		const footer = ($("#nf-s5-footer").val() !== undefined ? $("#nf-s5-footer").val() : st.receipt_footer) || "";
+	buildReceiptPreviewHtml(session, useDom = false) {
+		const { st, posName, profData } = this.getSelectedReceiptContext();
+		const isPos = Boolean(posName && profData);
+		const eff = isPos ? profData.effective : st;
+		const ovr = isPos ? profData.pos_overrides : {};
+		const fallbackMap = (this.state.mappings || [])[0] || { company_nif: "A2220182M", emcf_nid: "CD01003343-1", receipt_point_name: "LA VISION GOMBE" };
+
+		const domVal = (sel) => (useDom ? $(sel).val() : undefined);
+
+		const comp = (domVal("#nf-s5-comp") !== undefined ? domVal("#nf-s5-comp") : (isPos ? (ovr.receipt_company_name || eff.receipt_company_name) : st.receipt_company_name)) || "FoodTown";
+		const extra = domVal("#nf-s5-extra") !== undefined ? domVal("#nf-s5-extra") : (isPos ? (ovr.receipt_header_extra || eff.receipt_header_extra || "") : "");
+		const addr = domVal("#nf-s5-addr") !== undefined ? domVal("#nf-s5-addr") : (isPos ? (ovr.receipt_address || eff.receipt_address || "") : "");
+		const phone = domVal("#nf-s5-phone") !== undefined ? domVal("#nf-s5-phone") : (isPos ? (ovr.receipt_phone || eff.receipt_phone || "") : "");
+		const email = domVal("#nf-s5-email") !== undefined ? domVal("#nf-s5-email") : (isPos ? (ovr.receipt_email || eff.receipt_email || "") : "");
+
+		const rawLang = domVal("#nf-s5-lang");
+		const lang = (rawLang && rawLang !== "") ? rawLang : (eff.receipt_language || st.receipt_language || "fr");
+		const rawPaper = domVal("#nf-s5-paper");
+		const paper = (rawPaper && rawPaper !== "") ? rawPaper : (eff.receipt_paper || "80mm");
+
+		const regime = (domVal("#nf-s5-regime") !== undefined && domVal("#nf-s5-regime") !== "" ? domVal("#nf-s5-regime") : eff.tax_regime_label) || "Régime Normal";
+		const isf = (domVal("#nf-s5-isf") !== undefined && domVal("#nf-s5-isf") !== "" ? domVal("#nf-s5-isf") : eff.sfe_isf) || "MIN-LOG-01";
+		const genby = (domVal("#nf-s5-genby") !== undefined ? domVal("#nf-s5-genby") : st.generated_by_text) || "Generated by DRCFACT";
+		const cert = (domVal("#nf-s5-cert") !== undefined ? domVal("#nf-s5-cert") : st.certification_text) || "";
+		const footer = (domVal("#nf-s5-footer") !== undefined ? domVal("#nf-s5-footer") : (isPos ? (ovr.receipt_footer || eff.receipt_footer) : st.receipt_footer)) || "";
 		const isFr = lang === "fr";
 
+		const nif = (isPos && eff.mapping_nif) ? eff.mapping_nif : (fallbackMap.company_nif || "");
+		const nid = (isPos && eff.emcf_nid) ? eff.emcf_nid : (fallbackMap.emcf_nid || "CD01003343-1");
+		const pointName = (isPos && eff.receipt_point_name) ? eff.receipt_point_name : (fallbackMap.receipt_point_name || posName || "POS");
+		const widthPx = paper === "58mm" ? "220px" : (paper === "A4" ? "340px" : "280px");
+
 		return `
-			<div class="nf-receipt-preview">
+			<div class="nf-receipt-preview" style="width:${widthPx};">
 				<div style="text-align:center; font-weight:700; font-size:14px;">${this.esc(comp)}</div>
+				${extra ? `<div style="text-align:center; font-weight:600;">${this.esc(extra)}</div>` : ""}
+				${addr ? `<div style="text-align:center; font-size:10px;">${this.esc(addr)}</div>` : ""}
+				${(phone || email) ? `<div style="text-align:center; font-size:10px;">${this.esc([phone, email].filter(Boolean).join(" · "))}</div>` : ""}
 				<div style="text-align:center;">${isFr ? "Régime fiscal" : "Tax regime"}: ${this.esc(regime)}</div>
-				<div style="text-align:center;">NIF: ${this.esc(m.company_nif)}</div>
-				<div style="text-align:center;">${isFr ? "Point de vente" : "Point of sale"}: ${this.esc(m.receipt_point_name)}</div>
+				<div style="text-align:center;">NIF: ${this.esc(nif)}</div>
+				<div style="text-align:center;">${isFr ? "Point de vente" : "Point of sale"}: ${this.esc(pointName)}</div>
 				<div class="nf-receipt-sep"></div>
 				<div style="font-weight:700;">Ticket : FV/2026/00001</div>
 				<div>FV - ${isFr ? "FACTURE DE VENTE" : "SALES INVOICE"}</div>
@@ -800,13 +987,13 @@ class NextFactSetupWizard {
 				<div class="nf-receipt-sep"></div>
 				<div style="text-align:center; font-weight:700;">DGI FISCAL SECURITY</div>
 				<div style="text-align:center;">CODE DEF : ${session.target_environment === "test" ? "TEST-FACT-URES-XXXX" : "DGI-DEF-CERTIFIED"}</div>
-				<div style="text-align:center;">${this.esc(genby)} • NID: ${this.esc(m.emcf_nid || "CD01003343-1")}</div>
-				<div style="text-align:center;">ISF: ${this.esc(isf)}</div>
+				<div style="text-align:center;">${this.esc(genby)} • NID: ${this.esc(nid)}</div>
+				<div style="text-align:center;">ISF: ${this.esc(isf)} (${this.esc(paper)})</div>
 				${cert ? `<div style="text-align:center; font-size:10px; margin-top:2px;">${this.esc(cert)}</div>` : ""}
 				<div style="text-align:center; margin:8px 0;">
 					<div style="width:74px; height:74px; margin:0 auto; border:2px solid #000; display:flex; align-items:center; justify-content:center; font-weight:700; font-size:10px;">QR 34mm</div>
 				</div>
-				${footer ? `<div style="text-align:center; font-size:10px;">${this.esc(footer)}</div>` : ""}
+				${footer ? `<div style="text-align:center; font-size:10px; white-space:pre-line;">${this.esc(footer)}</div>` : ""}
 				${session.target_environment === "test" ? `<div style="text-align:center; font-weight:700; margin-top:4px;">TEST - NOT A FISCAL DOCUMENT</div>` : ""}
 			</div>
 		`;
@@ -1096,28 +1283,125 @@ class NextFactSetupWizard {
 		});
 
 		// Step 5
+		const collectStep5Data = () => {
+			const posName = $("#nf-s5-pos-select").val() || "";
+			const isPos = Boolean(posName);
+			return {
+				pos_profile: posName,
+				receipt_company_name: $("#nf-s5-comp").val(),
+				receipt_header_extra: isPos ? $("#nf-s5-extra").val() : "",
+				receipt_address: isPos ? $("#nf-s5-addr").val() : "",
+				receipt_phone: isPos ? $("#nf-s5-phone").val() : "",
+				receipt_email: isPos ? $("#nf-s5-email").val() : "",
+				receipt_language: $("#nf-s5-lang").val(),
+				receipt_paper: isPos ? $("#nf-s5-paper").val() : "",
+				sfe_isf: $("#nf-s5-isf").val(),
+				tax_regime_label: $("#nf-s5-regime").val(),
+				generated_by_text: $("#nf-s5-genby").val(),
+				certification_text: $("#nf-s5-cert").val(),
+				certified_software_text: $("#nf-s5-soft").val(),
+				receipt_footer: $("#nf-s5-footer").val(),
+				show_fx_on_receipt: isPos ? $("#nf-s5-fx").val() : ($("#nf-s5-fx").is(":checked") ? 1 : 0),
+				delivery_note_show_prices: isPos ? $("#nf-s5-dnprice").val() : ($("#nf-s5-dnprice").is(":checked") ? 1 : 0),
+			};
+		};
+
+		const reloadSelectedPosReceipt = async (showToast = false) => {
+			const posName = $("#nf-s5-pos-select").val() || "";
+			this.selectedReceiptPosProfile = posName;
+			if (posName) {
+				const profObj = (this.state.preflight.pos_profiles || []).find((p) => p.name === posName);
+				const res = await this.callApi("get_pos_receipt_profile", {
+					pos_profile: posName,
+					company: profObj ? profObj.company : null,
+				});
+				this.state.pos_receipt_profiles = this.state.pos_receipt_profiles || {};
+				this.state.pos_receipt_profiles[posName] = res.profile;
+				this.state.settings = res.settings;
+				if (showToast) {
+					frappe.show_alert({
+						message: this.t(`Reloaded latest details for ${posName}`, `Détails rechargés pour ${posName}`),
+						indicator: "green",
+					});
+				}
+			} else {
+				const stRes = await this.callApi("get_state");
+				this.state = stRes;
+				if (showToast) {
+					frappe.show_alert({ message: this.t("Reloaded Global settings", "Paramètres globaux rechargés"), indicator: "green" });
+				}
+			}
+			this.render();
+		};
+
+		this.$root.find("#nf-s5-pos-select").on("change", () => reloadSelectedPosReceipt(false));
+		this.$root.find("#nf-s5-reload-btn").on("click", () => reloadSelectedPosReceipt(true));
+
+		this.$root.find("#nf-s5-save-pos-btn").on("click", async () => {
+			const data = collectStep5Data();
+			const res = await this.callApi("save_pos_receipt_profile", {
+				session_name: session.name,
+				pos_profile: data.pos_profile,
+				data,
+				copy_to_same_company: 0,
+			});
+			this.state.pos_receipt_profiles = res.pos_receipt_profiles;
+			this.state.settings = res.settings;
+			frappe.show_alert({
+				message: this.t(`Saved receipt branding for ${data.pos_profile}`, `Enregistré pour ${data.pos_profile}`),
+				indicator: "green",
+			});
+			this.render();
+		});
+
+		this.$root.find("#nf-s5-copy-comp-btn").on("click", async () => {
+			const data = collectStep5Data();
+			const res = await this.callApi("save_pos_receipt_profile", {
+				session_name: session.name,
+				pos_profile: data.pos_profile,
+				data,
+				copy_to_same_company: 1,
+			});
+			this.state.pos_receipt_profiles = res.pos_receipt_profiles;
+			this.state.settings = res.settings;
+			const count = 1 + (res.copied_to ? res.copied_to.length : 0);
+			frappe.show_alert({
+				message: this.t(`Applied branding to ${count} POS Profiles`, `Appliqué à ${count} Profils PDV`),
+				indicator: "green",
+			});
+			this.render();
+		});
+
+		this.$root.find("#nf-s5-reset-pos-btn").on("click", async () => {
+			const posName = $("#nf-s5-pos-select").val() || "";
+			if (!posName) return;
+			const res = await this.callApi("reset_pos_receipt_overrides", {
+				session_name: session.name,
+				pos_profile: posName,
+			});
+			this.state.pos_receipt_profiles = res.pos_receipt_profiles;
+			this.state.settings = res.settings;
+			frappe.show_alert({
+				message: this.t(`Reset ${posName} to Company/Global defaults`, `${posName} réinitialisé aux valeurs Société/Global`),
+				indicator: "blue",
+			});
+			this.render();
+		});
+
 		this.$root.find(".nf-brand-live").on("input change", () => {
-			$("#nf-live-receipt-box").html(this.buildReceiptPreviewHtml(session));
+			$("#nf-live-receipt-box").html(this.buildReceiptPreviewHtml(session, true));
 		});
 		this.$root.find("#nf-step5-next").on("click", async () => {
 			const res = await this.callApi("save_step", {
 				session_name: session.name,
 				step_no: 5,
-				data: {
-					receipt_company_name: $("#nf-s5-comp").val(),
-					receipt_language: $("#nf-s5-lang").val(),
-					sfe_isf: $("#nf-s5-isf").val(),
-					tax_regime_label: $("#nf-s5-regime").val(),
-					generated_by_text: $("#nf-s5-genby").val(),
-					certification_text: $("#nf-s5-cert").val(),
-					certified_software_text: $("#nf-s5-soft").val(),
-					receipt_footer: $("#nf-s5-footer").val(),
-					show_fx_on_receipt: $("#nf-s5-fx").is(":checked") ? 1 : 0,
-					delivery_note_show_prices: $("#nf-s5-dnprice").is(":checked") ? 1 : 0,
-				},
+				data: collectStep5Data(),
 			});
 			this.state.active_session = res.session;
 			this.state.settings = res.settings;
+			if (res.pos_receipt_profiles) {
+				this.state.pos_receipt_profiles = res.pos_receipt_profiles;
+			}
 			this.step = 6;
 			this.render();
 		});

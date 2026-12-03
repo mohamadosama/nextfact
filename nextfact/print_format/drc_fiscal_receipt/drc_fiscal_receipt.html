@@ -1,4 +1,6 @@
-{% set L = nextfact_labels(settings.receipt_language) %}
+{% set cfg = receipt if receipt is defined else nextfact_receipt_config(doc) %}
+{% set L = nextfact_labels(cfg.receipt_language or settings.receipt_language) %}
+{% set paper = cfg.receipt_paper or "80mm" %}
 <!DOCTYPE html>
 <html>
 <head>
@@ -6,8 +8,8 @@
 <title>{{ doc.drcfact_number or doc.name }}</title>
 <style>
 @page {
-    size: 80mm auto;
-    margin: 0;
+    size: {{ "58mm auto" if paper == "58mm" else ("A4" if paper == "A4" else "80mm auto") }};
+    margin: {{ "10mm" if paper == "A4" else "0" }};
 }
 html, body {
     margin: 0 auto !important;
@@ -17,12 +19,12 @@ html, body {
 }
 .print-format {
     font-family: "DejaVu Sans", Arial, sans-serif;
-    font-size: 56%;
+    font-size: {{ "88%" if paper == "A4" else ("50%" if paper == "58mm" else "56%") }};
     line-height: 1.25;
 }
 .receipt-wrap {
-    width: 62.4mm;
-    max-width: 62.4mm;
+    width: {{ "170mm" if paper == "A4" else ("48mm" if paper == "58mm" else "62.4mm") }};
+    max-width: {{ "170mm" if paper == "A4" else ("48mm" if paper == "58mm" else "62.4mm") }};
     margin: 0 auto;
     padding: 2mm 0;
 }
@@ -64,10 +66,19 @@ img.qr {
     <div class="duplicata-banner">DUPLICATA</div>
     {% endif %}
 
-    <div class="c b big">{{ company_name }}</div>
-    <div class="c">{{ L.tax_regime }}: {{ settings.tax_regime_label }}</div>
-    <div class="c">NIF: {{ mapping_nif }}</div>
-    <div class="c">{{ L.point_of_sale }}: {{ doc.receipt_point_name or mapping.receipt_point_name }}</div>
+    <div class="c b big">{{ cfg.receipt_company_name or company_name }}</div>
+    {% if cfg.receipt_header_extra %}<div class="c b">{{ cfg.receipt_header_extra }}</div>{% endif %}
+    {% if cfg.receipt_address %}<div class="c">{{ cfg.receipt_address }}</div>{% endif %}
+    {% if cfg.receipt_phone or cfg.receipt_email %}
+    <div class="c">
+        {% if cfg.receipt_phone %}{{ cfg.receipt_phone }}{% endif %}
+        {% if cfg.receipt_phone and cfg.receipt_email %} · {% endif %}
+        {% if cfg.receipt_email %}{{ cfg.receipt_email }}{% endif %}
+    </div>
+    {% endif %}
+    <div class="c">{{ L.tax_regime }}: {{ cfg.tax_regime_label or settings.tax_regime_label }}</div>
+    <div class="c">NIF: {{ mapping_nif or cfg.mapping_nif }}</div>
+    <div class="c">{{ L.point_of_sale }}: {{ doc.receipt_point_name or (mapping.receipt_point_name if mapping else cfg.receipt_point_name) }}</div>
     <div class="c">{{ L.operator }}: {{ operator }}</div>
 
     <div class="sep"></div>
@@ -108,7 +119,7 @@ img.qr {
     <div class="sep"></div>
 
     <div class="row"><span>{{ L.payment_method }}:</span><span>{{ payment_label }}</span></div>
-    {% if settings.show_fx_on_receipt and doc.fx_rate %}
+    {% if cfg.show_fx_on_receipt and doc.fx_rate %}
     <div class="row"><span>{{ L.fx }}:</span><span>1 USD = {{ fmt_money(doc.fx_rate) }}</span></div>
     {% endif %}
 
@@ -124,16 +135,16 @@ img.qr {
     <div class="c b">DGI FISCAL SECURITY</div>
     <div class="c">CODE DEF : {{ doc.dgi_code_def }}</div>
     <div class="c">NID : {{ doc.dgi_nim }}</div>
-    <div class="c">{{ settings.generated_by_text }} · NID: {{ doc.dgi_nim }} · Counter: {{ doc.dgi_counters }}</div>
-    <div class="c">ISF : {{ settings.sfe_isf }}</div>
-    {% if settings.certification_text %}<div class="c">{{ settings.certification_text }}</div>{% endif %}
-    {% if settings.certified_software_text %}<div class="c">{{ settings.certified_software_text }}</div>{% endif %}
+    <div class="c">{{ cfg.generated_by_text or settings.generated_by_text }} · NID: {{ doc.dgi_nim }} · Counter: {{ doc.dgi_counters }}</div>
+    <div class="c">ISF : {{ cfg.sfe_isf or settings.sfe_isf }}</div>
+    {% if cfg.certification_text or settings.certification_text %}<div class="c">{{ cfg.certification_text or settings.certification_text }}</div>{% endif %}
+    {% if cfg.certified_software_text or settings.certified_software_text %}<div class="c">{{ cfg.certified_software_text or settings.certified_software_text }}</div>{% endif %}
 
     {% if qr_base64 %}
     <img class="qr" src="data:image/png;base64,{{ qr_base64 }}" alt="QR Code">
     {% endif %}
 
-    <div class="c" style="margin-top: 4px;">{{ settings.receipt_footer }}</div>
+    <div class="c" style="margin-top: 4px; white-space: pre-line;">{{ cfg.receipt_footer if cfg.receipt_footer is not none else settings.receipt_footer }}</div>
     {% if doc.dgi_environment == "test" %}
     <div class="c b" style="margin-top: 4px;">TEST - NOT A FISCAL DOCUMENT</div>
     {% endif %}

@@ -1,4 +1,7 @@
-{% set L = nextfact_labels(settings.receipt_language) %}
+{% set cfg = receipt if receipt is defined else nextfact_receipt_config(si) %}
+{% set L = nextfact_labels(cfg.receipt_language or settings.receipt_language) %}
+{% set paper = cfg.receipt_paper or "80mm" %}
+{% set disp_prices = show_prices if show_prices is defined else cfg.delivery_note_show_prices %}
 <!DOCTYPE html>
 <html>
 <head>
@@ -6,8 +9,8 @@
 <title>Delivery Note - {{ si.name }}</title>
 <style>
 @page {
-    size: 80mm auto;
-    margin: 0;
+    size: {{ "58mm auto" if paper == "58mm" else ("A4" if paper == "A4" else "80mm auto") }};
+    margin: {{ "10mm" if paper == "A4" else "0" }};
 }
 html, body {
     margin: 0 auto !important;
@@ -17,12 +20,12 @@ html, body {
 }
 .print-format {
     font-family: "DejaVu Sans", Arial, sans-serif;
-    font-size: 56%;
+    font-size: {{ "88%" if paper == "A4" else ("50%" if paper == "58mm" else "56%") }};
     line-height: 1.25;
 }
 .receipt-wrap {
-    width: 62.4mm;
-    max-width: 62.4mm;
+    width: {{ "170mm" if paper == "A4" else ("48mm" if paper == "58mm" else "62.4mm") }};
+    max-width: {{ "170mm" if paper == "A4" else ("48mm" if paper == "58mm" else "62.4mm") }};
     margin: 0 auto;
     padding: 2mm 0;
 }
@@ -50,7 +53,10 @@ html, body {
 <body onload="window.print()">
 <div class="print-format">
 <div class="receipt-wrap">
-    <div class="c b big">{{ company_name }}</div>
+    <div class="c b big">{{ cfg.receipt_company_name or company_name }}</div>
+    {% if cfg.receipt_header_extra %}<div class="c b">{{ cfg.receipt_header_extra }}</div>{% endif %}
+    {% if cfg.receipt_address %}<div class="c">{{ cfg.receipt_address }}</div>{% endif %}
+    {% if cfg.receipt_phone %}<div class="c">{{ cfg.receipt_phone }}</div>{% endif %}
     <div class="c b big">{{ L.delivery_note }}</div>
     <div class="c">{{ L.date }} : {{ date_iso }}</div>
     <div class="c">Ref : {{ si.name }}</div>
@@ -62,11 +68,11 @@ html, body {
     {% for it in items %}
     <div class="row b">
         <span>{{ it.item_name }}</span>
-        {% if show_prices %}<span>{{ fmt_money(it.amount, si.currency) }}</span>{% endif %}
+        {% if disp_prices %}<span>{{ fmt_money(it.amount, si.currency) }}</span>{% endif %}
     </div>
     <div class="l">
         {{ it.qty|int if it.qty == it.qty|int else it.qty }} {{ it.uom or "Unit" }}
-        {% if show_prices %} x {{ fmt_money(it.rate, si.currency) }}{% endif %}
+        {% if disp_prices %} x {{ fmt_money(it.rate, si.currency) }}{% endif %}
     </div>
     {% endfor %}
 
@@ -76,7 +82,7 @@ html, body {
         <span>Total Items:</span>
         <span>{{ items|length }}</span>
     </div>
-    {% if show_prices %}
+    {% if disp_prices %}
     <div class="row b big">
         <span>Total:</span>
         <span>{{ fmt_money(si.grand_total, si.currency) }}</span>

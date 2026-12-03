@@ -31,7 +31,8 @@ after_migrate = [
 
 doctype_js = {
     "Sales Invoice": "public/js/sales_invoice_custom.js",
-    "DRC Fiscal Invoice": "public/js/drc_fiscal_invoice.js"
+    "DRC Fiscal Invoice": "public/js/drc_fiscal_invoice.js",
+    "POS Profile": "public/js/pos_profile_custom.js"
 }
 
 doctype_list_js = {
@@ -60,6 +61,7 @@ jinja = {
     "methods": [
         "nextfact.api.gateway.get_qr_base64",
         "nextfact.api.format.fmt_money",
-        "nextfact.api.format.nextfact_labels"
+        "nextfact.api.format.nextfact_labels",
+        "nextfact.api.receipt_profile.nextfact_receipt_config"
     ]
 }

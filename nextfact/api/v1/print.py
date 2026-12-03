@@ -4,6 +4,7 @@ from frappe.utils import now_datetime, flt
 from werkzeug.wrappers import Response
 from nextfact.api.v1.errors import api_endpoint, ProblemError
 from nextfact.api.format import fmt_money, nextfact_labels
+from nextfact.api.receipt_profile import resolve_effective_receipt_config
 
 def build_receipt_context(fiscal_doc, copy_no=1):
     """Build immutable context for receipt rendering without template database queries."""
@@ -35,15 +36,25 @@ def build_receipt_context(fiscal_doc, copy_no=1):
             g_data["vat"] = round(g_data["ht"] * (rate_val / 100.0), 2)
         group_breakdown.append(g_data)
 
-    company_name = settings.receipt_company_name or (mapping.company if mapping else "") or (si.company if si else "")
+    pos_profile_name = fiscal_doc.source_pos_profile or (si.pos_profile if si else None)
+    company_hint = (si.company if si else None) or (mapping.company if mapping else None)
+    resolved = resolve_effective_receipt_config(
+        pos_profile_name=pos_profile_name,
+        company_name=company_hint,
+        mapping=mapping,
+        settings=settings,
+    )
+    receipt = resolved["effective"]
+    company_name = receipt.get("receipt_company_name") or company_hint or ""
     operator_name = si.owner if si else frappe.session.user
 
     return {
         "doc": fiscal_doc,
         "settings": settings,
         "mapping": mapping,
+        "receipt": receipt,
         "company_name": company_name,
-        "mapping_nif": mapping.company_nif if mapping else "",
+        "mapping_nif": (mapping.company_nif if mapping else "") or receipt.get("mapping_nif") or "",
         "operator": operator_name,
         "date_iso": fiscal_doc.dgi_datetime or str(fiscal_doc.creation)[:19],
         "group_breakdown": group_breakdown,
@@ -109,14 +120,22 @@ def delivery_note(sales_invoice):
     pl.insert(ignore_permissions=True)
     frappe.db.commit()
 
+    resolved = resolve_effective_receipt_config(
+        pos_profile_name=si.pos_profile,
+        company_name=si.company,
+        settings=settings,
+    )
+    receipt = resolved["effective"]
+
     ctx = {
         "si": si,
         "settings": settings,
-        "company_name": settings.receipt_company_name or si.company,
+        "receipt": receipt,
+        "company_name": receipt.get("receipt_company_name") or si.company,
         "operator": si.owner,
         "date_iso": str(si.posting_date),
         "items": si.items,
-        "show_prices": settings.delivery_note_show_prices
+        "show_prices": receipt.get("delivery_note_show_prices", settings.delivery_note_show_prices)
     }
     html = frappe.render_template("nextfact/print_format/nextfact_delivery_note/nextfact_delivery_note.html", ctx)
     return Response(html, mimetype="text/html")
